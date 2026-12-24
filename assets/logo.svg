@@ -1,0 +1,68 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 128 128" width="128" height="128" role="img" aria-label="VAULT-HUD Oscilloscope Radar Logo">
+  <defs>
+    <radialGradient id="crtScreen" cx="50%" cy="50%" r="58%">
+      <stop offset="0%" stop-color="#0d2615" />
+      <stop offset="70%" stop-color="#07150b" />
+      <stop offset="100%" stop-color="#030905" />
+    </radialGradient>
+    <linearGradient id="tacticalFrame" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#1a291f" />
+      <stop offset="50%" stop-color="#0c140f" />
+      <stop offset="100%" stop-color="#060a07" />
+    </linearGradient>
+    <linearGradient id="radarSweep" x1="50%" y1="50%" x2="95%" y2="18%">
+      <stop offset="0%" stop-color="#2bff66" stop-opacity="0.03" />
+      <stop offset="100%" stop-color="#2bff66" stop-opacity="0.34" />
+    </linearGradient>
+    <filter id="phosphorGlow" x="-25%" y="-25%" width="150%" height="150%">
+      <feGaussianBlur stdDeviation="2.2" result="blur" />
+      <feMerge>
+        <feMergeNode in="blur" />
+        <feMergeNode in="SourceGraphic" />
+      </feMerge>
+    </filter>
+    <pattern id="scanlines" width="4" height="4" patternUnits="userSpaceOnUse">
+      <rect x="0" y="0" width="4" height="1.5" fill="#000000" fill-opacity="0.32" />
+    </pattern>
+  </defs>
+
+  <!-- Outer Dark Rounded Tactical Bezel -->
+  <rect x="4" y="4" width="120" height="120" rx="22" fill="url(#tacticalFrame)" stroke="#2bff66" stroke-opacity="0.45" stroke-width="2.5" />
+  <rect x="11" y="11" width="106" height="106" rx="16" fill="url(#crtScreen)" stroke="#1e7a39" stroke-width="1.5" />
+
+  <!-- Corner Tactical Rivets -->
+  <circle cx="15" cy="15" r="2" fill="#2bff66" fill-opacity="0.55" />
+  <circle cx="113" cy="15" r="2" fill="#2bff66" fill-opacity="0.55" />
+  <circle cx="15" cy="113" r="2" fill="#2bff66" fill-opacity="0.55" />
+  <circle cx="113" cy="113" r="2" fill="#2bff66" fill-opacity="0.55" />
+
+  <!-- Radar Concentric Rings & Reticle Crosshair -->
+  <circle cx="64" cy="64" r="42" fill="none" stroke="#2bff66" stroke-opacity="0.24" stroke-width="1.2" />
+  <circle cx="64" cy="64" r="28" fill="none" stroke="#2bff66" stroke-opacity="0.2" stroke-width="1" stroke-dasharray="3 3" />
+  <circle cx="64" cy="64" r="14" fill="none" stroke="#2bff66" stroke-opacity="0.18" stroke-width="1" />
+  <line x1="18" y1="64" x2="110" y2="64" stroke="#2bff66" stroke-opacity="0.2" stroke-width="1" />
+  <line x1="64" y1="18" x2="64" y2="110" stroke="#2bff66" stroke-opacity="0.2" stroke-width="1" />
+
+  <!-- Radar Sweep Sector -->
+  <path d="M 64 64 L 93 34 A 42 42 0 0 1 105 56 Z" fill="url(#radarSweep)" />
+  <line x1="64" y1="64" x2="94" y2="34" stroke="#2bff66" stroke-opacity="0.65" stroke-width="1.4" />
+  <circle cx="88" cy="44" r="2.6" fill="#7dff9e" filter="url(#phosphorGlow)" />
+
+  <!-- Glowing Phosphor Oscilloscope Trace -->
+  <path
+    d="M 20 64 L 34 64 L 41 51 L 48 77 L 56 35 L 64 89 L 72 41 L 80 71 L 87 58 L 93 64 L 108 64"
+    fill="none"
+    stroke="#2bff66"
+    stroke-width="3.2"
+    stroke-linecap="round"
+    stroke-linejoin="round"
+    filter="url(#phosphorGlow)"
+  />
+
+  <!-- HUD Top/Bottom Telemetry Ticks -->
+  <path d="M 52 17 H 76" stroke="#2bff66" stroke-opacity="0.6" stroke-width="2" stroke-linecap="round" />
+  <path d="M 46 111 H 82" stroke="#2bff66" stroke-opacity="0.4" stroke-width="1.5" stroke-dasharray="4 3" />
+
+  <!-- Subtle CRT Scanline Overlay -->
+  <rect x="12" y="12" width="104" height="104" rx="15" fill="url(#scanlines)" pointer-events="none" />
+</svg>
