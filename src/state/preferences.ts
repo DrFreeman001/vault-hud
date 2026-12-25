@@ -49,10 +49,21 @@ function sanitizePreferences(raw: unknown, base: HudPreferences): HudPreferences
   };
 }
 
+function prefsEqual(a: HudPreferences, b: HudPreferences): boolean {
+  return (
+    a.theme === b.theme &&
+    a.lang === b.lang &&
+    a.scanlines === b.scanlines &&
+    a.selectedSessionId === b.selectedSessionId &&
+    a.pinned === b.pinned
+  );
+}
+
 export class PreferencesStore {
   private readonly dataDir: string;
   private readonly filePath: string;
   private prefs: HudPreferences;
+  private lastRaw: string | null = null;
   private readonly listeners = new Set<(prefs: HudPreferences) => void>();
 
   constructor(dataDir: string) {
@@ -62,10 +73,41 @@ export class PreferencesStore {
   }
 
   get(): HudPreferences {
+    this.reloadIfChanged();
     return { ...this.prefs };
   }
 
+  reloadIfChanged(): boolean {
+    let raw: string;
+    try {
+      raw = fs.readFileSync(this.filePath, 'utf8');
+    } catch {
+      return false;
+    }
+
+    if (raw === this.lastRaw) {
+      return false;
+    }
+
+    this.lastRaw = raw;
+    try {
+      const parsed: unknown = JSON.parse(raw);
+      const next = sanitizePreferences(parsed, DEFAULT_PREFERENCES);
+      if (!prefsEqual(this.prefs, next)) {
+        this.prefs = next;
+        for (const cb of this.listeners) {
+          cb({ ...next });
+        }
+        return true;
+      }
+    } catch {
+      // Ignore transient partial/corrupt JSON reads from another process
+    }
+    return false;
+  }
+
   update(patch: Partial<HudPreferences>): HudPreferences {
+    this.reloadIfChanged();
     const next = sanitizePreferences(patch, this.prefs);
     this.prefs = next;
     this.writeAtomically(next);
@@ -87,9 +129,11 @@ export class PreferencesStore {
   private load(): HudPreferences {
     try {
       const raw = fs.readFileSync(this.filePath, 'utf8');
+      this.lastRaw = raw;
       const parsed: unknown = JSON.parse(raw);
       return sanitizePreferences(parsed, DEFAULT_PREFERENCES);
     } catch {
+      this.lastRaw = null;
       return { ...DEFAULT_PREFERENCES };
     }
   }
@@ -110,5 +154,6 @@ export class PreferencesStore {
       }
       fs.writeFileSync(this.filePath, payload, 'utf8');
     }
+    this.lastRaw = payload;
   }
 }

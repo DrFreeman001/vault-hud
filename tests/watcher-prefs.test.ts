@@ -98,6 +98,23 @@ describe('PreferencesStore', () => {
     const result = store.update(badPatch);
     expect(result).toEqual(DEFAULT_PREFERENCES);
   });
+
+  it('automatically syncs preference edits written to disk by another PreferencesStore instance', () => {
+    const dataDir = path.join(tempDir, 'shared-data');
+    const storeA = new PreferencesStore(dataDir);
+    const storeB = new PreferencesStore(dataDir);
+    const onChangeB = vi.fn();
+    storeB.onChange(onChangeB);
+
+    expect(storeB.get().theme).toBe('green');
+
+    storeA.update({ theme: 'amber', lang: 'en' });
+
+    const synced = storeB.get();
+    expect(synced.theme).toBe('amber');
+    expect(synced.lang).toBe('en');
+    expect(onChangeB).toHaveBeenCalledTimes(1);
+  });
 });
 
 describe('SessionWatcher', () => {
@@ -193,5 +210,84 @@ describe('SessionWatcher', () => {
     expect(explicitSnap.sessionId).toBe('session-old');
     expect(explicitSnap.turnCount).toBe(1);
     expect(explicitSnap.modelBadge).toBe('NEON · HIGH');
+  });
+
+  it('excludes subagent sessions from AUTO mode and default session list while still allowing explicit inspection', () => {
+    const brainDir = path.join(tempDir, 'brain-subagents');
+    const baseMs = 1_700_000_000_000;
+    const parentId = '9917e08b-c6b3-4324-8c87-d4895629d704';
+    const subagentId = 'f96351ae-ded6-4e44-a27b-23f90de9a9ac';
+
+    writeTranscript(
+      brainDir,
+      parentId,
+      [
+        {
+          step_index: 0,
+          source: 'USER_EXPLICIT',
+          type: 'USER_INPUT',
+          created_at: baseMs - 20_000,
+        },
+        {
+          step_index: 1,
+          type: 'PLANNER_RESPONSE',
+          created_at: baseMs - 15_000,
+          model: 'gemini-4-neon-medium',
+          input_tokens: 4000,
+          cache_read_tokens: 16000,
+          output_tokens: 300,
+          tool_calls: [{ name: 'invoke_subagent' }],
+        },
+        {
+          step_index: 2,
+          type: 'GENERIC',
+          created_at: baseMs - 14_000,
+          content: `Created the following subagent:\n{\n  "conversationId": "${subagentId}"\n}`,
+        },
+      ],
+      baseMs - 10_000,
+    );
+
+    // Subagent transcript has a NEWER mtimeMs, no USER_INPUT, and a parent sender SYSTEM_MESSAGE
+    writeTranscript(
+      brainDir,
+      subagentId,
+      [
+        {
+          step_index: 0,
+          source: 'SYSTEM',
+          type: 'SYSTEM_MESSAGE',
+          created_at: baseMs - 5_000,
+          content: `[Message] timestamp=2026-12-24T11:52:04Z sender=${parentId} priority=MESSAGE_PRIORITY_HIGH content=Do task`,
+        },
+        {
+          step_index: 1,
+          type: 'PLANNER_RESPONSE',
+          created_at: baseMs - 2_000,
+          model: 'gemini-4-carbon-medium',
+          input_tokens: 2000,
+          cache_read_tokens: 0,
+          output_tokens: 100,
+          tool_calls: [],
+        },
+      ],
+      baseMs,
+    );
+
+    const watcher = new SessionWatcher(brainDir);
+
+    // AUTO mode stays on the parent conversation, NOT the newer subagent
+    const autoSnap = watcher.getSnapshot(null, baseMs + 1000);
+    expect(autoSnap.sessionId).toBe(parentId);
+    expect(autoSnap.modelBadge).toBe('NEON · MED');
+
+    // Default session list filters out the subagent
+    const primarySessions = watcher.listSessions();
+    expect(primarySessions.map((s) => s.id)).toEqual([parentId]);
+
+    // Explicit selection still allows inspecting the subagent
+    const explicitSub = watcher.getSnapshot(subagentId, baseMs + 1000);
+    expect(explicitSub.sessionId).toBe(subagentId);
+    expect(explicitSub.modelBadge).toBe('CARBON · MED');
   });
 });

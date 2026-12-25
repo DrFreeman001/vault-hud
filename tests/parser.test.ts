@@ -7,12 +7,14 @@ import {
 } from '../src/telemetry/parser.js';
 
 describe('formatModelBadge & getContextLimit', () => {
-  it('formats known Gemini 4 model IDs into compact HUD badges', () => {
+  it('formats known Gemini 4 and Claude effort model IDs into compact HUD badges', () => {
     expect(formatModelBadge('gemini-4-neon-medium')).toBe('NEON · MED');
     expect(formatModelBadge('gemini-4-neon-high')).toBe('NEON · HIGH');
     expect(formatModelBadge('gemini-4-neon-xhigh')).toBe('NEON · XHIGH');
     expect(formatModelBadge('gemini-4-carbon-low')).toBe('CARBON · LOW');
     expect(formatModelBadge('gemini-4-hydrogen-medium')).toBe('HYDROGEN · MED');
+    expect(formatModelBadge('Claude Opus 5.5 (High)')).toBe('OPUS 5.5 · HIGH');
+    expect(formatModelBadge('claude-sonnet-4-6-medium')).toBe('SONNET 4.6 · MED');
   });
 
   it('falls back gracefully on unknown or empty model strings', () => {
@@ -182,9 +184,69 @@ describe('parseTranscriptContent', () => {
     });
 
     const zeroCacheSnap = parseTranscriptContent(uncachedTranscript, 's-cold-zero', baseMs + 30_000);
-    expect(zeroCacheSnap.cacheState).toBe('COLD');
-    expect(zeroCacheSnap.cacheRemainingSec).toBe(0);
+    // A fresh turn with input_tokens > 0 populates the prompt cache -> WARM until TTL expires
+    expect(zeroCacheSnap.cacheState).toBe('WARM');
+    expect(zeroCacheSnap.cacheRemainingSec).toBe(270);
     expect(zeroCacheSnap.compactAdvised).toBe(true); // 76.1% >= 75%
+
+    const zeroCacheExpired = parseTranscriptContent(
+      uncachedTranscript,
+      's-cold-zero-expired',
+      baseMs + 350_000,
+    );
+    expect(zeroCacheExpired.cacheState).toBe('COLD');
+    expect(zeroCacheExpired.cacheRemainingSec).toBe(0);
+  });
+
+  it('does not compute tok/s across a following USER_INPUT pause and merges overlapping parallel GENERIC tool intervals', () => {
+    const raw = [
+      JSON.stringify({
+        step_index: 1,
+        type: 'PLANNER_RESPONSE',
+        created_at: '2026-12-24T10:00:00Z',
+        model: 'gemini-4-neon-medium',
+        input_tokens: 1000,
+        cache_read_tokens: 5000,
+        output_tokens: 400,
+        tool_calls: [{ name: 'read_file' }, { name: 'read_file' }, { name: 'read_file' }, { name: 'read_file' }],
+      }),
+      // 4 parallel tools all running in [10:00:04Z, 10:00:06Z] -> merged wall-clock tool time = 2s (not 8s)
+      ...Array.from({ length: 4 }, (_, idx) =>
+        JSON.stringify({
+          step_index: 2 + idx,
+          type: 'GENERIC',
+          created_at: '2026-12-24T10:00:04Z',
+          content: 'Created At: 2026-12-24T10:00:04Z\nCompleted At: 2026-12-24T10:00:06Z\nOutput: ok',
+        }),
+      ),
+      // Final response followed 12s later by USER_INPUT (human pause) -> tokPerSec must be null
+      JSON.stringify({
+        step_index: 6,
+        type: 'PLANNER_RESPONSE',
+        created_at: '2026-12-24T10:00:06Z',
+        model: 'gemini-4-neon-medium',
+        input_tokens: 500,
+        cache_read_tokens: 6000,
+        output_tokens: 1200,
+        tool_calls: [],
+      }),
+      JSON.stringify({
+        step_index: 7,
+        type: 'USER_INPUT',
+        created_at: '2026-12-24T10:00:18Z',
+      }),
+    ].join('\n');
+
+    const snap = parseTranscriptContent(raw, 's-parallel', Date.parse('2026-12-24T10:00:25Z'));
+    expect(snap.turns).toHaveLength(2);
+    // Turn 1: 400 tok / 4s = 100 tok/s
+    expect(snap.turns[0].tokPerSec).toBe(100);
+    // Turn 2 (before USER_INPUT): must NOT count 12s human pause as generation time
+    expect(snap.turns[1].durationSec).toBeNull();
+    expect(snap.turns[1].tokPerSec).toBeNull();
+    // Model time = 4s, merged parallel tool time = 2s -> 67% / 33% (would be 33% / 67% if unmerged!)
+    expect(snap.modelTimePct).toBe(67);
+    expect(snap.toolTimePct).toBe(33);
   });
 
   it('Review Focus #1: skips blank lines and truncated trailing JSONL lines mid-write without throwing', () => {

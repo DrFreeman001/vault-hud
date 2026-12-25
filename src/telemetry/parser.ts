@@ -26,6 +26,7 @@ export const MODEL_CONTEXT_LIMITS: Record<string, number> = {
 const DEFAULT_CONTEXT_LIMIT = 1_000_000;
 
 const KNOWN_FAMILIES = ['neon', 'carbon', 'hydrogen', 'helium', 'orchestrator'] as const;
+const CLAUDE_FAMILIES = ['opus', 'sonnet', 'haiku'] as const;
 
 const EFFORT_LABELS: Record<string, string> = {
   xhigh: 'XHIGH',
@@ -34,6 +35,14 @@ const EFFORT_LABELS: Record<string, string> = {
   med: 'MED',
   low: 'LOW',
 };
+
+export interface TranscriptMeta {
+  modelBadge: string;
+  turns: number;
+  hasUserInput: boolean;
+  isSubagentSystemTranscript: boolean;
+  spawnedSubagentIds: string[];
+}
 
 export function getContextLimit(modelId: string): number {
   const normalized = (modelId || '').trim().toLowerCase();
@@ -72,6 +81,27 @@ export function formatModelBadge(modelId: string): string {
   }
   if (family) {
     return family.toUpperCase();
+  }
+
+  if (effort) {
+    const claudeFam = CLAUDE_FAMILIES.find((fam) => tokens.includes(fam));
+    if (claudeFam) {
+      const famIdx = tokens.indexOf(claudeFam);
+      let version = '';
+      const nextTok = tokens[famIdx + 1];
+      if (nextTok && /^\d+(?:\.\d+)?$/.test(nextTok)) {
+        const nextNext = tokens[famIdx + 2];
+        if (!nextTok.includes('.') && nextNext && /^\d{1,2}$/.test(nextNext)) {
+          version = `${nextTok}.${nextNext}`;
+        } else {
+          version = nextTok;
+        }
+      }
+      const badge = version
+        ? `${claudeFam.toUpperCase()} ${version} · ${effort}`
+        : `${claudeFam.toUpperCase()} · ${effort}`;
+      return badge.length > 20 ? badge.slice(0, 20).trimEnd() : badge;
+    }
   }
 
   const cleaned = trimmed
@@ -119,7 +149,12 @@ function safeNonNegativeNumber(value: unknown): number {
   return Number.isFinite(num) && num > 0 ? num : 0;
 }
 
-function extractGenericContentDurationSec(content: string): number | null {
+interface TimeInterval {
+  startMs: number;
+  endMs: number;
+}
+
+function extractGenericContentIntervalMs(content: string): TimeInterval | null {
   if (!content) return null;
   const createdMatch = /Created At:\s*([^\r\n]+)/i.exec(content);
   const completedMatch = /Completed At:\s*([^\r\n]+)/i.exec(content);
@@ -133,7 +168,96 @@ function extractGenericContentDurationSec(content: string): number | null {
   if (!Number.isFinite(deltaSec) || deltaSec < 0 || deltaSec > 600) {
     return null;
   }
-  return deltaSec;
+  return { startMs, endMs };
+}
+
+function mergeIntervalsDurationSec(intervals: TimeInterval[]): number {
+  if (intervals.length === 0) return 0;
+  const sorted = [...intervals].sort((a, b) => a.startMs - b.startMs);
+  let curStart = sorted[0].startMs;
+  let curEnd = sorted[0].endMs;
+  let totalMs = 0;
+
+  for (let i = 1; i < sorted.length; i++) {
+    const next = sorted[i];
+    if (next.startMs <= curEnd) {
+      if (next.endMs > curEnd) {
+        curEnd = next.endMs;
+      }
+    } else {
+      totalMs += curEnd - curStart;
+      curStart = next.startMs;
+      curEnd = next.endMs;
+    }
+  }
+  totalMs += curEnd - curStart;
+  return totalMs / 1000;
+}
+
+const SUBAGENT_SPAWN_RE =
+  /Created the following subagent:\s*\{[\s\S]*?"conversationId"\s*:\s*"([0-9a-fA-F-]{36})"/g;
+const SUBAGENT_SYSTEM_MSG_RE =
+  /\[Message\]\s+timestamp=[^\r\n]+\bsender=[0-9a-fA-F-]{36}\b/;
+
+export function inspectTranscriptMeta(raw: string): TranscriptMeta {
+  let latestModel = '';
+  let turns = 0;
+  let hasUserInput = false;
+  let hasSubagentSystemMsg = false;
+  const spawnedSet = new Set<string>();
+
+  if (typeof raw === 'string' && raw.length > 0) {
+    const lines = raw.split(/\r?\n/);
+    for (let i = 0; i < lines.length; i++) {
+      const line = lines[i].trim();
+      if (!line) continue;
+
+      let obj: Record<string, unknown>;
+      try {
+        const parsed: unknown = JSON.parse(line);
+        if (typeof parsed !== 'object' || parsed === null || Array.isArray(parsed)) {
+          continue;
+        }
+        obj = parsed as Record<string, unknown>;
+      } catch {
+        continue;
+      }
+
+      const type = typeof obj.type === 'string' ? obj.type : '';
+      if (type === 'USER_INPUT') {
+        hasUserInput = true;
+      } else if (type === 'PLANNER_RESPONSE') {
+        turns += 1;
+        if (typeof obj.model === 'string' && obj.model.trim().length > 0) {
+          latestModel = obj.model.trim();
+        }
+      } else if (type === 'SYSTEM_MESSAGE') {
+        const content = typeof obj.content === 'string' ? obj.content : '';
+        if (!hasSubagentSystemMsg && SUBAGENT_SYSTEM_MSG_RE.test(content)) {
+          hasSubagentSystemMsg = true;
+        }
+      } else if (type === 'GENERIC') {
+        const content = typeof obj.content === 'string' ? obj.content : '';
+        if (content.includes('Created the following subagent:')) {
+          SUBAGENT_SPAWN_RE.lastIndex = 0;
+          let match: RegExpExecArray | null;
+          while ((match = SUBAGENT_SPAWN_RE.exec(content)) !== null) {
+            if (match[1]) {
+              spawnedSet.add(match[1]);
+            }
+          }
+        }
+      }
+    }
+  }
+
+  return {
+    modelBadge: formatModelBadge(latestModel),
+    turns,
+    hasUserInput,
+    isSubagentSystemTranscript: !hasUserInput && hasSubagentSystemMsg,
+    spawnedSubagentIds: Array.from(spawnedSet),
+  };
 }
 
 export function parseTranscriptContent(
@@ -203,6 +327,14 @@ export function parseTranscriptContent(
 
   let totalModelSec = 0;
   let totalToolSec = 0;
+  let pendingGenericIntervals: TimeInterval[] = [];
+
+  const flushGenericIntervals = () => {
+    if (pendingGenericIntervals.length > 0) {
+      totalToolSec += mergeIntervalsDurationSec(pendingGenericIntervals);
+      pendingGenericIntervals = [];
+    }
+  };
 
   let firstStepMs: number | null = null;
   let lastStepMs: number | null = null;
@@ -216,6 +348,10 @@ export function parseTranscriptContent(
       if (lastStepMs === null || step.timestampMs > lastStepMs) {
         lastStepMs = step.timestampMs;
       }
+    }
+
+    if (step.type !== 'GENERIC') {
+      flushGenericIntervals();
     }
 
     if (step.type === 'PLANNER_RESPONSE') {
@@ -243,7 +379,12 @@ export function parseTranscriptContent(
       let tokPerSec: number | null = null;
 
       const nextStep = i + 1 < steps.length ? steps[i + 1] : undefined;
-      if (step.timestampMs !== null && nextStep && nextStep.timestampMs !== null) {
+      if (
+        step.timestampMs !== null &&
+        nextStep &&
+        nextStep.type !== 'USER_INPUT' &&
+        nextStep.timestampMs !== null
+      ) {
         const rawDeltaSec = (nextStep.timestampMs - step.timestampMs) / 1000;
         if (
           Number.isFinite(rawDeltaSec) &&
@@ -259,11 +400,7 @@ export function parseTranscriptContent(
             tokPerSec = Math.round((outputTokens / durationSec) * 10) / 10;
           }
 
-          if (nextStep.type === 'GENERIC') {
-            totalModelSec += durationSec;
-          } else if (nextStep.type !== 'USER_INPUT') {
-            totalModelSec += durationSec;
-          }
+          totalModelSec += durationSec;
         }
       }
 
@@ -281,10 +418,12 @@ export function parseTranscriptContent(
         toolCount: Math.max(step.toolNames.length, step.rawToolCallCount),
       });
     } else if (step.type === 'GENERIC') {
-      const contentDur = extractGenericContentDurationSec(step.content);
-      if (contentDur !== null && contentDur > 0) {
-        totalToolSec += contentDur;
-      } else if (contentDur === null && step.timestampMs !== null && i + 1 < steps.length) {
+      const contentInterval = extractGenericContentIntervalMs(step.content);
+      if (contentInterval !== null) {
+        if (contentInterval.endMs > contentInterval.startMs) {
+          pendingGenericIntervals.push(contentInterval);
+        }
+      } else if (step.timestampMs !== null && i + 1 < steps.length) {
         const nextStep = steps[i + 1];
         if (
           (nextStep.type === 'GENERIC' || nextStep.type === 'PLANNER_RESPONSE') &&
@@ -292,12 +431,17 @@ export function parseTranscriptContent(
         ) {
           const deltaSec = (nextStep.timestampMs - step.timestampMs) / 1000;
           if (Number.isFinite(deltaSec) && deltaSec > 0 && deltaSec <= MAX_TURN_DURATION_SEC) {
-            totalToolSec += deltaSec;
+            pendingGenericIntervals.push({
+              startMs: step.timestampMs,
+              endMs: nextStep.timestampMs,
+            });
           }
         }
       }
     }
   }
+
+  flushGenericIntervals();
 
   const lastTurn = allTurns.length > 0 ? allTurns[allTurns.length - 1] : undefined;
   const lastPlannerMs =
@@ -318,13 +462,16 @@ export function parseTranscriptContent(
       ? Math.round((totalCacheReadTokens / totalSessionPrompt) * 1000) / 10
       : 0;
 
+  const hasPromptContext =
+    lastPlannerMs !== null && lastInputTokens + lastCacheReadTokens > 0;
   const elapsedSec =
     lastPlannerMs !== null ? Math.max(0, Math.floor((nowMs - lastPlannerMs) / 1000)) : 9999;
-  const cacheRemainingSec =
-    lastCacheReadTokens > 0 ? Math.max(0, CACHE_TTL_SEC - elapsedSec) : 0;
+  const cacheRemainingSec = hasPromptContext
+    ? Math.max(0, CACHE_TTL_SEC - elapsedSec)
+    : 0;
 
   let cacheState: CacheState;
-  if (lastCacheReadTokens <= 0 || elapsedSec >= CACHE_TTL_SEC) {
+  if (!hasPromptContext || elapsedSec >= CACHE_TTL_SEC) {
     cacheState = 'COLD';
   } else if (elapsedSec >= CACHE_COOLING_THRESHOLD_SEC) {
     cacheState = 'COOLING';

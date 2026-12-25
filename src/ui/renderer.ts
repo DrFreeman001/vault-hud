@@ -289,7 +289,10 @@ export function renderBarView(
   refs.dot.setAttribute('data-state', snapshot.cacheState);
   refs.stateTag.setAttribute('data-state', snapshot.cacheState);
   refs.stateTag.textContent = translateCacheState(prefs.lang, snapshot.cacheState);
-  refs.countdown.textContent = formatCountdown(snapshot.cacheRemainingSec);
+  refs.countdown.textContent =
+    snapshot.cacheRemainingSec > 0
+      ? `~${formatCountdown(snapshot.cacheRemainingSec)}`
+      : formatCountdown(0);
   refs.countdown.classList.toggle('phosphor-warn', snapshot.cacheState === 'COOLING');
   refs.countdown.classList.toggle('phosphor-danger', snapshot.cacheState === 'COLD');
   refs.countdown.classList.toggle('phosphor', snapshot.cacheState === 'WARM');
@@ -906,7 +909,10 @@ export function renderPanelView(
   refs.reactorState.setAttribute('data-state', snapshot.cacheState);
   refs.reactorState.textContent = translateCacheState(prefs.lang, snapshot.cacheState);
 
-  refs.reactorTimer.textContent = formatCountdown(snapshot.cacheRemainingSec);
+  refs.reactorTimer.textContent =
+    snapshot.cacheRemainingSec > 0
+      ? `~${formatCountdown(snapshot.cacheRemainingSec)}`
+      : formatCountdown(0);
   refs.reactorTimer.classList.toggle('phosphor', snapshot.cacheState === 'WARM');
   refs.reactorTimer.classList.toggle('phosphor-warn', snapshot.cacheState === 'COOLING');
   refs.reactorTimer.classList.toggle('phosphor-danger', snapshot.cacheState === 'COLD');

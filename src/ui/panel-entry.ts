@@ -8,6 +8,16 @@ import { renderPanelView, type UiHandlers } from './renderer.js';
 
 type TransportMode = 'pending' | 'mcp' | 'http';
 
+function isStandaloneHttpDocument(): boolean {
+  if (typeof window === 'undefined') return false;
+  const proto = window.location?.protocol;
+  const host = window.location?.hostname;
+  const isLocalHttp =
+    (proto === 'http:' || proto === 'https:') &&
+    (host === '127.0.0.1' || host === 'localhost' || host === '[::1]');
+  return isLocalHttp && window.parent === window;
+}
+
 function bootstrapPanel(): void {
   const container = document.getElementById('app') ?? document.body;
   const state = createInitialClientState();
@@ -115,7 +125,11 @@ function bootstrapPanel(): void {
     }
 
     try {
-      const res = await fetch('/api/launch-bar', { method: 'POST' });
+      const res = await fetch('/api/launch-bar', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: '{}',
+      });
       if (res.ok) {
         const body = (await res.json()) as { ok?: boolean } | null;
         if (!body || body.ok !== false) return;
@@ -191,36 +205,26 @@ function bootstrapPanel(): void {
     }
   };
 
-  const connectMcpOrFallback = async (): Promise<void> => {
-    const app = new App(
-      { name: 'vault-hud', version: '1.0.0' },
-      {},
-      { autoResize: true, webMcpBridge: false },
-    );
+  const connectMcpWithRetry = async (): Promise<void> => {
+    const retryDelaysMs = [500, 1000, 2000, 4000];
+    let attempt = 0;
 
-    // Register one-shot toolresult handler prior to connect() handshake
-    app.ontoolresult = (params) => {
-      if (!params.isError && applyIncomingPayload(state, params)) {
-        render();
-      }
-    };
+    while (mode === 'pending') {
+      const app = new App(
+        { name: 'vault-hud', version: '1.0.0' },
+        {},
+        { autoResize: true, webMcpBridge: false },
+      );
 
-    let timeoutHandle: number | undefined;
-    const timeoutPromise = new Promise<'timeout'>((resolve) => {
-      timeoutHandle = window.setTimeout(() => resolve('timeout'), 800);
-    });
+      // Register toolresult handler prior to connect() handshake
+      app.ontoolresult = (params) => {
+        if (!params.isError && applyIncomingPayload(state, params)) {
+          render();
+        }
+      };
 
-    try {
-      const outcome = await Promise.race([
-        app.connect(undefined, { timeout: 800 }).then(() => 'connected' as const),
-        timeoutPromise,
-      ]);
-
-      if (timeoutHandle !== undefined) {
-        window.clearTimeout(timeoutHandle);
-      }
-
-      if (outcome === 'connected') {
+      try {
+        await app.connect(undefined, { timeout: 10_000 });
         mode = 'mcp';
         mcpApp = app;
         await pollMcpSnapshot();
@@ -228,24 +232,29 @@ function bootstrapPanel(): void {
           void pollMcpSnapshot();
         }, 2000);
         return;
+      } catch {
+        try {
+          await app.close();
+        } catch {
+          // Ignore teardown errors on unconnected transport
+        }
       }
-    } catch {
-      if (timeoutHandle !== undefined) {
-        window.clearTimeout(timeoutHandle);
-      }
-    }
 
-    try {
-      await app.close();
-    } catch {
-      // Ignore teardown errors on unconnected transport
+      const delay = retryDelaysMs[Math.min(attempt, retryDelaysMs.length - 1)] ?? 4000;
+      attempt += 1;
+      await new Promise<void>((resolve) => {
+        window.setTimeout(resolve, delay);
+      });
     }
-    startStandaloneHttpFallback();
   };
 
   // Mount initial HUD immediately at 0ms
   render();
-  void connectMcpOrFallback();
+  if (isStandaloneHttpDocument()) {
+    startStandaloneHttpFallback();
+  } else {
+    void connectMcpWithRetry();
+  }
 
   // Redraw CRT oscilloscope cleanly on side-panel resize
   window.addEventListener('resize', () => {

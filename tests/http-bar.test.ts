@@ -1,7 +1,8 @@
 import fs from 'node:fs';
+import http from 'node:http';
 import os from 'node:os';
 import path from 'node:path';
-import { afterEach, describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import { startBarHttpServer, type BarServerHandle } from '../src/server/http-bar.js';
 import { PreferencesStore } from '../src/state/preferences.js';
 import { SessionWatcher } from '../src/telemetry/watcher.js';
@@ -31,6 +32,41 @@ function writeMockTranscript(brainDir: string, sessionId: string): void {
   fs.writeFileSync(path.join(logsDir, 'transcript.jsonl'), `${lines.join('\n')}\n`, 'utf8');
 }
 
+function rawHttpRequest(opts: {
+  port: number;
+  method?: string;
+  path: string;
+  headers?: Record<string, string>;
+  body?: string;
+}): Promise<{ status: number; body: string }> {
+  return new Promise((resolve, reject) => {
+    const req = http.request(
+      {
+        hostname: '127.0.0.1',
+        port: opts.port,
+        method: opts.method ?? 'GET',
+        path: opts.path,
+        headers: opts.headers,
+      },
+      (res) => {
+        const chunks: Buffer[] = [];
+        res.on('data', (c: Buffer) => chunks.push(c));
+        res.on('end', () => {
+          resolve({
+            status: res.statusCode ?? 0,
+            body: Buffer.concat(chunks).toString('utf8'),
+          });
+        });
+      },
+    );
+    req.on('error', reject);
+    if (opts.body !== undefined) {
+      req.write(opts.body);
+    }
+    req.end();
+  });
+}
+
 describe('http-bar server', () => {
   const tempDirs: string[] = [];
   const servers: BarServerHandle[] = [];
@@ -50,7 +86,7 @@ describe('http-bar server', () => {
     }
   });
 
-  it('serves bar/pane HTML, snapshot JSON, preferences updates, and writes runtime.json', async () => {
+  it('serves bar/pane HTML, snapshot JSON, preferences updates, and writes/cleans runtime.json', async () => {
     const dataDir = createTempDir('vault-hud-data-');
     const brainDir = createTempDir('vault-hud-brain-');
     tempDirs.push(dataDir, brainDir);
@@ -75,6 +111,7 @@ describe('http-bar server', () => {
 
     const barRes = await fetch(handle.barUrl);
     expect(barRes.status).toBe(200);
+    expect(barRes.headers.get('x-frame-options')).toBe('DENY');
     expect(await barRes.text()).toBe(barHtml);
 
     const paneRes = await fetch(handle.paneUrl);
@@ -110,11 +147,16 @@ describe('http-bar server', () => {
     expect(persistedStore.get().theme).toBe('amber');
     expect(persistedStore.get().lang).toBe('en');
 
-    const launchRes = await fetch(`${handle.url}/api/launch-bar`, { method: 'POST' });
+    const launchRes = await fetch(`${handle.url}/api/launch-bar`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: '{}',
+    });
     expect(launchRes.status).toBe(200);
     expect(await launchRes.json()).toEqual({ ok: true, message: 'launched' });
 
-    const runtimeRaw = fs.readFileSync(path.join(dataDir, 'runtime.json'), 'utf8');
+    const runtimeFile = path.join(dataDir, 'runtime.json');
+    const runtimeRaw = fs.readFileSync(runtimeFile, 'utf8');
     const runtime = JSON.parse(runtimeRaw) as {
       port: number;
       url: string;
@@ -129,6 +171,143 @@ describe('http-bar server', () => {
     expect(runtime.paneUrl).toBe(handle.paneUrl);
     expect(runtime.pid).toBe(process.pid);
     expect(typeof runtime.updatedAt).toBe('string');
+
+    await handle.close();
+    servers.pop();
+    expect(fs.existsSync(runtimeFile)).toBe(false);
+  });
+
+  it('blocks DNS rebinding (Host), cross-origin requests (Origin/Sec-Fetch-Site), and non-JSON CSRF POSTs', async () => {
+    const dataDir = createTempDir('vault-hud-sec-data-');
+    const brainDir = createTempDir('vault-hud-sec-brain-');
+    tempDirs.push(dataDir, brainDir);
+
+    const watcher = new SessionWatcher(brainDir, 60_000);
+    const prefs = new PreferencesStore(dataDir);
+    const launchSpy = vi.fn(async () => ({ ok: true, message: 'launched' }));
+
+    const handle = await startBarHttpServer({
+      preferredPort: 0,
+      watcher,
+      prefs,
+      barHtml: 'bar',
+      panelHtml: 'pane',
+      dataDir,
+      onLaunchBar: launchSpy,
+    });
+    servers.push(handle);
+
+    // 1. DNS rebinding Host header rejected on /api/snapshot and /bar
+    const badHostSnap = await rawHttpRequest({
+      port: handle.port,
+      path: '/api/snapshot',
+      headers: { Host: 'evil.attacker.test' },
+    });
+    expect(badHostSnap.status).toBe(403);
+
+    const badHostBar = await rawHttpRequest({
+      port: handle.port,
+      path: '/bar',
+      headers: { Host: 'evil.attacker.test' },
+    });
+    expect(badHostBar.status).toBe(403);
+
+    // 2. Foreign Origin rejected on POST /api/launch-bar, POST /api/preferences, GET /api/snapshot
+    const badOriginLaunch = await rawHttpRequest({
+      port: handle.port,
+      method: 'POST',
+      path: '/api/launch-bar',
+      headers: {
+        Host: `127.0.0.1:${handle.port}`,
+        Origin: 'https://evil.example',
+        'Content-Type': 'application/json',
+      },
+      body: '{}',
+    });
+    expect(badOriginLaunch.status).toBe(403);
+    expect(launchSpy).not.toHaveBeenCalled();
+
+    const badOriginSnap = await rawHttpRequest({
+      port: handle.port,
+      path: '/api/snapshot',
+      headers: {
+        Host: `127.0.0.1:${handle.port}`,
+        Origin: 'https://evil.example',
+      },
+    });
+    expect(badOriginSnap.status).toBe(403);
+
+    // 3. Sec-Fetch-Site: cross-site rejected
+    const crossSiteRes = await rawHttpRequest({
+      port: handle.port,
+      path: '/api/snapshot',
+      headers: {
+        Host: `127.0.0.1:${handle.port}`,
+        'Sec-Fetch-Site': 'cross-site',
+      },
+    });
+    expect(crossSiteRes.status).toBe(403);
+
+    // 4. Simple-request CSRF (text/plain or missing Content-Type) rejected with 415
+    const textPlainLaunch = await rawHttpRequest({
+      port: handle.port,
+      method: 'POST',
+      path: '/api/launch-bar',
+      headers: {
+        Host: `127.0.0.1:${handle.port}`,
+        'Content-Type': 'text/plain',
+      },
+      body: '{}',
+    });
+    expect(textPlainLaunch.status).toBe(415);
+    expect(launchSpy).not.toHaveBeenCalled();
+
+    const missingCtPrefs = await rawHttpRequest({
+      port: handle.port,
+      method: 'POST',
+      path: '/api/preferences',
+      headers: {
+        Host: `127.0.0.1:${handle.port}`,
+      },
+      body: JSON.stringify({ theme: 'amber' }),
+    });
+    expect(missingCtPrefs.status).toBe(415);
+    expect(prefs.get().theme).toBe('green');
+  });
+
+  it('triggers onIdleTimeout after last SSE client disconnects when idleShutdownMs is configured', async () => {
+    const dataDir = createTempDir('vault-hud-idle-data-');
+    const brainDir = createTempDir('vault-hud-idle-brain-');
+    tempDirs.push(dataDir, brainDir);
+
+    const watcher = new SessionWatcher(brainDir, 60_000);
+    const prefs = new PreferencesStore(dataDir);
+    const onIdleTimeout = vi.fn();
+
+    const handle = await startBarHttpServer({
+      preferredPort: 0,
+      watcher,
+      prefs,
+      barHtml: 'bar',
+      panelHtml: 'pane',
+      dataDir,
+      idleShutdownMs: 250,
+      disconnectGraceMs: 80,
+      onIdleTimeout,
+    });
+    servers.push(handle);
+
+    const controller = new AbortController();
+    const sseRes = await fetch(`${handle.url}/api/events`, { signal: controller.signal });
+    expect(sseRes.status).toBe(200);
+    const reader = sseRes.body!.getReader();
+    await reader.read();
+
+    expect(onIdleTimeout).not.toHaveBeenCalled();
+    controller.abort();
+
+    await new Promise((r) => setTimeout(r, 260));
+    expect(onIdleTimeout).toHaveBeenCalledTimes(1);
   });
 
   it('falls back to an ephemeral port when preferredPort is already in use', async () => {

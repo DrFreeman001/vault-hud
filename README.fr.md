@@ -15,9 +15,9 @@
 
 ## Fonctionnalités Clés
 
-- **Réacteur de Cache Prompt (5 minutes)** — Compte à rebours TTL en direct de `300s` (`CHAUD` → `TIÈDE` → `FROID`) avec interpolation locale fluide chaque seconde, compteur de jetons en cache, taux de succès (%) et total de jetons économisés sur la session.
+- **Réacteur de Cache Prompt (~5 minutes)** — Compte à rebours TTL estimé de `~300s` (`CHAUD` → `TIÈDE` → `FROID`) avec interpolation locale fluide chaque seconde, compteur de jetons en cache, taux de succès (%) et total de jetons économisés sur la session.
 - **Jauge de Fenêtre de Contexte & Alerte de Compactage** — Barre de progression par rapport à la limite du modèle actif avec recommandation automatique (`COMPACTAGE CONSEILLÉ`) au-delà de 75 % d'occupation.
-- **Oscilloscope de Débit** — Courbe cathodique au phosphore traçant la vitesse de génération par tour (`tok/s`), ainsi que le débit courant et moyen de la session.
+- **Oscilloscope de Débit Effectif** — Courbe cathodique au phosphore traçant le débit effectif par tour (`tok/s`, hors pauses utilisateur avant `USER_INPUT`), ainsi que le débit courant et moyen de la session.
 - **Radar d'Outils & Répartition Temporelle** — Classement des outils les plus appelés, compteur de sous-agents (`invoke_subagent`) et répartition du temps d'exécution Modèle vs Outils.
 - **Deux Thèmes Phosphore CRT & Trames** — Bascule en un clic entre **Vert Pip-Boy 3000** (`#2bff66`) et **Ambre Mojave / New Vegas** (`#ffb642`), avec activation/désactivation des lignes de balayage CRT (`SCANLINES`).
 - **Interface 100 % Bilingue (FR + EN)** — Sélecteur Français / Anglais en un clic, sauvegardé de manière atomique dans `preferences.json` et synchronisé instantanément entre le panneau latéral et la barre flottante.
@@ -31,7 +31,7 @@
 Dans Windows PowerShell :
 
 ```powershell
-Set-Location "C:\Users\Admin\.gemini\antigravity\scratch\vault-hud"
+Set-Location "<chemin-vers-vault-hud>"
 npm.cmd install
 npm.cmd run build
 npm.cmd test
@@ -40,7 +40,7 @@ npx.cmd tsc --noEmit
 
 ### 2. Installation comme Plugin Antigravity
 
-Exécutez le script d'installation pour enregistrer `vault-hud` dans `C:\Users\Admin\.gemini\config\plugins\vault-hud\` :
+Exécutez le script d'installation pour enregistrer `vault-hud` dans `$HOME\.gemini\config\plugins\vault-hud\` :
 
 ```powershell
 powershell.exe -NoProfile -ExecutionPolicy Bypass -File ".\scripts\install-plugin.ps1"
@@ -81,10 +81,11 @@ Si aucun serveur MCP VAULT-HUD n'est actif, `launch-bar.ps1` démarre automatiqu
 
 | Option | Valeur par défaut | Description |
 | --- | --- | --- |
-| `--data_dir=<chemin>` | `~/.gemini/antigravity/vault-hud-data` | Dossier contenant `preferences.json` et `runtime.json`. |
+| `--data_dir=<chemin>` | `~/.gemini/antigravity/plugin_data/vault-hud` | Dossier contenant `preferences.json` et `runtime.json`. |
 | `--brain_dir=<chemin>` | `~/.gemini/antigravity/brain` | Dossier `brain` d'Antigravity inspecté pour `<session>/.system_generated/logs/transcript.jsonl`. |
 | `--port=<numéro>` | `47821` | Port local préféré pour le serveur HTTP/SSE (bascule automatiquement sur un port libre s'il est occupé). |
-| `--bar-only` | `false` | Démarre uniquement le serveur HTTP/SSE sans activer le transport MCP `stdio`. |
+| `--bar-only` | `false` | Démarre uniquement le serveur HTTP/SSE sans activer le transport MCP `stdio` (arrêt auto après inactivité). |
+| `--idle-timeout-sec=<numéro>` | `120` (`--bar-only`) / `0` (MCP) | Délai d'arrêt automatique en secondes pour le mode autonome `--bar-only`. |
 
 Variables d'environnement pour le développement UI en direct :
 - `VAULT_HUD_PANEL_HTML` — Chemin personnalisé vers `panel.html`.

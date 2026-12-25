@@ -26,13 +26,15 @@ export interface CliConfig {
   brainDir: string;
   port: number;
   barOnly: boolean;
+  idleTimeoutSec: number;
 }
 
 export function parseCliArgs(argv: readonly string[]): CliConfig {
-  let dataDir = path.join(os.homedir(), '.gemini', 'antigravity', 'vault-hud-data');
+  let dataDir = path.join(os.homedir(), '.gemini', 'antigravity', 'plugin_data', 'vault-hud');
   let brainDir = path.join(os.homedir(), '.gemini', 'antigravity', 'brain');
   let port = 47821;
   let barOnly = false;
+  let idleTimeoutSecExplicit: number | null = null;
 
   for (let i = 0; i < argv.length; i++) {
     const arg = argv[i];
@@ -77,9 +79,27 @@ export function parseCliArgs(argv: readonly string[]): CliConfig {
       }
       continue;
     }
+
+    if (arg.startsWith('--idle-timeout-sec=') || arg.startsWith('--idle_timeout_sec=')) {
+      const parsed = Number.parseInt(arg.slice(arg.indexOf('=') + 1), 10);
+      if (Number.isFinite(parsed) && parsed >= 0) {
+        idleTimeoutSecExplicit = parsed;
+      }
+      continue;
+    }
+    if ((arg === '--idle-timeout-sec' || arg === '--idle_timeout_sec') && argv[i + 1]) {
+      const parsed = Number.parseInt(argv[++i]!, 10);
+      if (Number.isFinite(parsed) && parsed >= 0) {
+        idleTimeoutSecExplicit = parsed;
+      }
+      continue;
+    }
   }
 
-  return { dataDir, brainDir, port, barOnly };
+  const idleTimeoutSec =
+    idleTimeoutSecExplicit !== null ? idleTimeoutSecExplicit : barOnly ? 120 : 0;
+
+  return { dataDir, brainDir, port, barOnly, idleTimeoutSec };
 }
 
 export function resolveProjectPaths(metaUrl: string = import.meta.url): {
@@ -450,6 +470,8 @@ export async function startVaultHudRuntime(
   const onLaunchBar = () =>
     spawnBarLauncher(paths.launchScriptPath, getBarUrl(), config.dataDir);
 
+  let shutdownRef: (() => Promise<void>) | null = null;
+
   barHandle = await startBarHttpServer({
     preferredPort: config.port,
     watcher,
@@ -458,6 +480,13 @@ export async function startVaultHudRuntime(
     panelHtml,
     dataDir: config.dataDir,
     onLaunchBar,
+    idleShutdownMs: config.barOnly && config.idleTimeoutSec > 0 ? config.idleTimeoutSec * 1000 : 0,
+    onIdleTimeout: () => {
+      process.stderr.write('[VAULT-HUD] Bar-only server idle timeout reached, shutting down.\n');
+      void (shutdownRef ? shutdownRef() : Promise.resolve()).finally(() => {
+        process.exit(0);
+      });
+    },
   });
 
   let mcpServer: Server | null = null;
@@ -494,6 +523,8 @@ export async function startVaultHudRuntime(
       // Ignore HTTP server close errors during teardown
     }
   };
+
+  shutdownRef = shutdown;
 
   return {
     config,

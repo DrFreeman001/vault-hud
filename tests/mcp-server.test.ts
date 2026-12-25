@@ -63,7 +63,8 @@ describe('VAULT-HUD MCP Server & CLI parsing', () => {
     const def = parseCliArgs([]);
     expect(def.port).toBe(47821);
     expect(def.barOnly).toBe(false);
-    expect(def.dataDir).toContain('vault-hud-data');
+    expect(def.idleTimeoutSec).toBe(0);
+    expect(def.dataDir).toContain(path.join('plugin_data', 'vault-hud'));
     expect(def.brainDir).toContain('brain');
 
     const custom = parseCliArgs([
@@ -76,6 +77,7 @@ describe('VAULT-HUD MCP Server & CLI parsing', () => {
     expect(custom.brainDir).toBe(path.resolve('C:/tmp/hud-brain'));
     expect(custom.port).toBe(47899);
     expect(custom.barOnly).toBe(true);
+    expect(custom.idleTimeoutSec).toBe(120);
   });
 
   it('resolves project paths from both src/server and dist locations', () => {

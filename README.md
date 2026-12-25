@@ -15,9 +15,9 @@
 
 ## Key Features
 
-- **5-Minute Prompt Cache Reactor** — Live `300s` TTL countdown (`WARM` → `COOLING` → `COLD`) with smooth 1-second local interpolation, cached token counter, hit-rate percentage, and cumulative tokens saved across the session.
+- **~5-Minute Prompt Cache Reactor** — Estimated `~300s` TTL countdown (`WARM` → `COOLING` → `COLD`) with smooth 1-second local interpolation, cached token counter, hit-rate percentage, and cumulative tokens saved across the session.
 - **Context Window Gauge & Compaction Advisor** — Visual progress meter against the active model's context window with automatic `COMPACT RECOMMENDED` alerts above 75% utilization.
-- **Throughput Oscilloscope** — CRT phosphor waveform plotting per-turn generation speed (`tok/s`) alongside latest and session-average throughput.
+- **Effective Throughput Oscilloscope** — CRT phosphor waveform plotting effective per-turn generation throughput (`tok/s`, excluding human pauses before `USER_INPUT`) alongside latest and session-average values.
 - **Tool Radar & Time Split** — Ranked breakdown of invoked tools, subagent spawn counter (`invoke_subagent`), and Model vs. Tool execution time distribution.
 - **Dual CRT Phosphor Themes & Scanlines** — Instant 1-click toggle between **Pip-Boy 3000 Green** (`#2bff66`) and **Mojave / New Vegas Amber** (`#ffb642`), plus toggleable CRT scanline overlay.
 - **100% Bilingual Interface (EN + FR)** — Instant 1-click English / French switcher persisted atomically in `preferences.json` and synchronized live between the Side Panel and Floating Bar.
@@ -31,7 +31,7 @@
 In Windows PowerShell:
 
 ```powershell
-Set-Location "C:\Users\Admin\.gemini\antigravity\scratch\vault-hud"
+Set-Location "<path-to-vault-hud>"
 npm.cmd install
 npm.cmd run build
 npm.cmd test
@@ -40,7 +40,7 @@ npx.cmd tsc --noEmit
 
 ### 2. Install as an Antigravity Plugin
 
-Run the installer script to register `vault-hud` into `C:\Users\Admin\.gemini\config\plugins\vault-hud\`:
+Run the installer script to register `vault-hud` into `$HOME\.gemini\config\plugins\vault-hud\`:
 
 ```powershell
 powershell.exe -NoProfile -ExecutionPolicy Bypass -File ".\scripts\install-plugin.ps1"
@@ -81,10 +81,11 @@ If no VAULT-HUD MCP server is currently running, `launch-bar.ps1` automatically 
 
 | Flag | Default | Description |
 | --- | --- | --- |
-| `--data_dir=<path>` | `~/.gemini/antigravity/vault-hud-data` | Directory storing `preferences.json` and `runtime.json`. |
+| `--data_dir=<path>` | `~/.gemini/antigravity/plugin_data/vault-hud` | Directory storing `preferences.json` and `runtime.json`. |
 | `--brain_dir=<path>` | `~/.gemini/antigravity/brain` | Antigravity brain directory scanned for `<session>/.system_generated/logs/transcript.jsonl`. |
 | `--port=<number>` | `47821` | Preferred localhost port for the HTTP/SSE bar server (falls back to an ephemeral port if busy). |
-| `--bar-only` | `false` | Runs the HTTP/SSE server without starting the MCP `stdio` transport. |
+| `--bar-only` | `false` | Runs the HTTP/SSE server without starting the MCP `stdio` transport (auto-exits when idle). |
+| `--idle-timeout-sec=<number>` | `120` (`--bar-only`) / `0` (MCP) | Idle shutdown timeout in seconds for standalone `--bar-only` mode. |
 
 Environment overrides for live UI development:
 - `VAULT_HUD_PANEL_HTML` — Custom path to `panel.html`.

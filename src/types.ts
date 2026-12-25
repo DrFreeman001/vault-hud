@@ -28,6 +28,7 @@ export interface SessionInfo {
   updatedAtMs: number;
   modelBadge: string;
   turns: number;
+  isSubagent?: boolean;
 }
 
 export interface TelemetrySnapshot {

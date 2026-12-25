@@ -14,6 +14,9 @@ export interface BarServerOptions {
   panelHtml: string;
   dataDir: string;
   onLaunchBar?: () => Promise<{ ok: boolean; message: string }>;
+  idleShutdownMs?: number;
+  disconnectGraceMs?: number;
+  onIdleTimeout?: () => void;
 }
 
 export interface BarServerHandle {
@@ -33,12 +36,52 @@ interface SnapshotPayload {
 const DEFAULT_PORT = 47821;
 const MAX_BODY_BYTES = 16 * 1024;
 const SSE_PING_INTERVAL_MS = 15_000;
+const DEFAULT_DISCONNECT_GRACE_MS = 15_000;
+
+export function isAllowedHostHeader(
+  hostHeader: string | undefined,
+  boundPort: number,
+): boolean {
+  if (!hostHeader) return false;
+  const normalized = hostHeader.trim().toLowerCase();
+  return (
+    normalized === `127.0.0.1:${boundPort}` ||
+    normalized === `localhost:${boundPort}` ||
+    normalized === `[::1]:${boundPort}`
+  );
+}
+
+export function isAllowedOriginAndFetchSite(
+  req: http.IncomingMessage,
+  boundPort: number,
+): { ok: boolean; reason?: string } {
+  const sfs = req.headers['sec-fetch-site'];
+  if (typeof sfs === 'string' && sfs.trim().toLowerCase() === 'cross-site') {
+    return { ok: false, reason: 'Cross-site request blocked' };
+  }
+
+  const origin = req.headers.origin;
+  if (typeof origin === 'string' && origin.trim().length > 0) {
+    const normalizedOrigin = origin.trim().toLowerCase().replace(/\/+$/, '');
+    const allowedOrigins = [
+      `http://127.0.0.1:${boundPort}`,
+      `http://localhost:${boundPort}`,
+      `http://[::1]:${boundPort}`,
+    ];
+    if (!allowedOrigins.includes(normalizedOrigin)) {
+      return { ok: false, reason: 'Forbidden origin' };
+    }
+  }
+
+  return { ok: true };
+}
 
 function sendJson(res: http.ServerResponse, status: number, data: unknown): void {
   const body = JSON.stringify(data);
   res.writeHead(status, {
     'Content-Type': 'application/json; charset=utf-8',
     'Cache-Control': 'no-store',
+    'X-Content-Type-Options': 'nosniff',
   });
   res.end(body);
 }
@@ -47,6 +90,8 @@ function sendHtml(res: http.ServerResponse, status: number, html: string): void 
   res.writeHead(status, {
     'Content-Type': 'text/html; charset=utf-8',
     'Cache-Control': 'no-store',
+    'X-Content-Type-Options': 'nosniff',
+    'X-Frame-Options': 'DENY',
   });
   res.end(html);
 }
@@ -145,12 +190,16 @@ export async function startBarHttpServer(opts: BarServerOptions): Promise<BarSer
     }
   };
 
-  const unsubWatcher = opts.watcher.onUpdate(broadcastSnapshot);
+  const unsubWatcher = opts.watcher.onUpdate(() => {
+    opts.prefs.reloadIfChanged?.();
+    broadcastSnapshot();
+  });
   const unsubPrefs = opts.prefs.onChange(() => {
     broadcastSnapshot();
   });
 
   const pingTimer = setInterval(() => {
+    opts.prefs.reloadIfChanged?.();
     for (const client of sseClients) {
       if (!client.writableEnded) {
         client.write(': ping\n\n');
@@ -160,11 +209,65 @@ export async function startBarHttpServer(opts: BarServerOptions): Promise<BarSer
   pingTimer.unref?.();
 
   let boundPort = 0;
+  let lastActivityMs = Date.now();
+  let hadSseClient = false;
+  let lastSseDisconnectMs: number | null = null;
+  let idleFired = false;
+
+  const idleShutdownMs =
+    typeof opts.idleShutdownMs === 'number' && opts.idleShutdownMs > 0
+      ? opts.idleShutdownMs
+      : 0;
+  const disconnectGraceMs =
+    typeof opts.disconnectGraceMs === 'number' && opts.disconnectGraceMs >= 0
+      ? opts.disconnectGraceMs
+      : DEFAULT_DISCONNECT_GRACE_MS;
+
+  let idleTimer: ReturnType<typeof setInterval> | null = null;
+  if (idleShutdownMs > 0) {
+    const checkIntervalMs = Math.min(1000, Math.max(40, Math.floor(idleShutdownMs / 4)));
+    idleTimer = setInterval(() => {
+      if (idleFired || sseClients.size > 0) return;
+      const now = Date.now();
+      const shouldStop =
+        (hadSseClient &&
+          lastSseDisconnectMs !== null &&
+          now - lastSseDisconnectMs >= disconnectGraceMs) ||
+        (!hadSseClient && now - lastActivityMs >= idleShutdownMs);
+      if (shouldStop) {
+        idleFired = true;
+        opts.onIdleTimeout?.();
+      }
+    }, checkIntervalMs);
+    idleTimer.unref?.();
+  }
 
   const server = http.createServer(async (req, res) => {
+    if (!isAllowedHostHeader(req.headers.host, boundPort)) {
+      sendJson(res, 403, { error: 'Forbidden host' });
+      return;
+    }
+
+    lastActivityMs = Date.now();
     const method = (req.method ?? 'GET').toUpperCase();
-    const reqUrl = new URL(req.url ?? '/', 'http://127.0.0.1');
+    const reqUrl = new URL(req.url ?? '/', `http://127.0.0.1:${boundPort}`);
     const pathname = reqUrl.pathname;
+
+    if (pathname.startsWith('/api/')) {
+      const originCheck = isAllowedOriginAndFetchSite(req, boundPort);
+      if (!originCheck.ok) {
+        sendJson(res, 403, { error: originCheck.reason ?? 'Forbidden' });
+        return;
+      }
+
+      if (method === 'POST') {
+        const contentType = (req.headers['content-type'] ?? '').toLowerCase().trim();
+        if (!contentType.startsWith('application/json')) {
+          sendJson(res, 415, { error: 'Content-Type must be application/json' });
+          return;
+        }
+      }
+    }
 
     if (method === 'GET' && (pathname === '/' || pathname === '/bar')) {
       sendHtml(res, 200, opts.barHtml);
@@ -225,12 +328,17 @@ export async function startBarHttpServer(opts: BarServerOptions): Promise<BarSer
         'Content-Type': 'text/event-stream; charset=utf-8',
         'Cache-Control': 'no-cache',
         Connection: 'keep-alive',
+        'X-Content-Type-Options': 'nosniff',
       });
       res.flushHeaders?.();
       sseClients.add(res);
+      hadSseClient = true;
+      lastSseDisconnectMs = null;
 
       const cleanup = () => {
-        sseClients.delete(res);
+        if (sseClients.delete(res) && sseClients.size === 0) {
+          lastSseDisconnectMs = Date.now();
+        }
       };
       req.on('close', cleanup);
       res.on('close', cleanup);
@@ -251,6 +359,7 @@ export async function startBarHttpServer(opts: BarServerOptions): Promise<BarSer
       boundPort = await listenOnPort(server, 0);
     } else {
       clearInterval(pingTimer);
+      if (idleTimer !== null) clearInterval(idleTimer);
       unsubWatcher();
       unsubPrefs();
       throw err;
@@ -260,10 +369,11 @@ export async function startBarHttpServer(opts: BarServerOptions): Promise<BarSer
   const url = `http://127.0.0.1:${boundPort}`;
   const barUrl = `${url}/bar`;
   const paneUrl = `${url}/pane`;
+  const runtimeFile = path.join(opts.dataDir, 'runtime.json');
 
   fs.mkdirSync(opts.dataDir, { recursive: true });
   fs.writeFileSync(
-    path.join(opts.dataDir, 'runtime.json'),
+    runtimeFile,
     JSON.stringify(
       {
         port: boundPort,
@@ -286,6 +396,10 @@ export async function startBarHttpServer(opts: BarServerOptions): Promise<BarSer
     }
     closePromise = new Promise<void>((resolve) => {
       clearInterval(pingTimer);
+      if (idleTimer !== null) {
+        clearInterval(idleTimer);
+        idleTimer = null;
+      }
       unsubWatcher();
       unsubPrefs();
 
@@ -295,6 +409,17 @@ export async function startBarHttpServer(opts: BarServerOptions): Promise<BarSer
         }
       }
       sseClients.clear();
+
+      try {
+        if (fs.existsSync(runtimeFile)) {
+          const parsed = JSON.parse(fs.readFileSync(runtimeFile, 'utf8')) as { pid?: unknown };
+          if (parsed && parsed.pid === process.pid) {
+            fs.rmSync(runtimeFile, { force: true });
+          }
+        }
+      } catch {
+        // Ignore runtime.json cleanup errors on teardown
+      }
 
       server.close(() => {
         resolve();
